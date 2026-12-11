@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CI 构建：解源码 → 装 Android SDK(API 37，必要时试 canary 通道) → assembleRelease
+# CI 构建：解源码 → 装 Android SDK(API 37，注意平台包名是 android-37.0/37.1/37.2) → assembleRelease
 set -euo pipefail
 cd "$GITHUB_WORKSPACE"
 echo "== 解包源码 =="
@@ -20,27 +20,28 @@ export PATH="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$PATH"
 yes | sdkmanager --licenses >/dev/null 2>&1 || true
 sdkmanager --install "platform-tools" >/dev/null 2>&1 || true
 
-echo "== 找 API 37（stable → beta → dev → canary 依次试）=="
-got37=0
-for ch in "" "--channel=1" "--channel=2" "--channel=3"; do
-  echo "  try: sdkmanager $ch platforms;android-37"
-  if sdkmanager $ch --install "platforms;android-37" >/dev/null 2>&1; then
-    if [ -d "$ANDROID_SDK_ROOT/platforms/android-37" ]; then got37=1; break; fi
-  fi
+echo "== 装 API 37（平台包名带小版本号）=="
+for p in "platforms;android-37.0" "platforms;android-37.1" "platforms;android-37.2"; do
+  echo "  install $p"
+  sdkmanager --install "$p" >/dev/null 2>&1 && echo "  ok $p" || echo "  skip $p"
 done
-if [ "$got37" = "0" ]; then
-  echo "37 拿不到，列出可用平台："
-  sdkmanager --list 2>/dev/null | grep -E "platforms;android-3[5-9]" | head -10 || true
-  echo "→ 回落到 36，并把 compose 钉到与 36 兼容的版本"
-  sed -i 's/compileSdk 37/compileSdk 36/' app/build.gradle
-  sdkmanager --install "platforms;android-36" >/dev/null
-  # Compose 1.12.x 要求 compileSdk 37；钉回 1.11.x 才能在 36 上编译
-  sed -i 's/compose-bom:2026\.[0-9.]*/compose-bom:2025.09.00/' app/build.gradle || true
-  sed -i 's/compose-bom:2025\.[0-9.]*[0-9]/compose-bom:2025.09.00/' app/build.gradle || true
-  grep -n "compose-bom" app/build.gradle || true
+# AGP 找的是 platforms/android-37：用最小可用的小版本做符号链接
+if [ ! -d "$ANDROID_SDK_ROOT/platforms/android-37" ]; then
+  for d in android-37.0 android-37.1 android-37.2; do
+    if [ -d "$ANDROID_SDK_ROOT/platforms/$d" ]; then
+      ln -s "$d" "$ANDROID_SDK_ROOT/platforms/android-37" && echo "  symlink android-37 -> $d" && break
+    fi
+  done
 fi
-sdkmanager --install "build-tools;36.0.0" >/dev/null 2>&1 || true
+ls "$ANDROID_SDK_ROOT/platforms" || true
+
+for bt in "build-tools;37.0.0" "build-tools;36.0.0"; do
+  sdkmanager --install "$bt" >/dev/null 2>&1 && echo "  build-tools ok: $bt" && break
+done
+
 echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+echo "compileSdk 行：$(grep -n 'compileSdk' app/build.gradle | head -2)"
+echo "compose-bom：$(grep -n 'compose-bom' app/build.gradle | head -2)"
 
 echo "== Gradle =="
 chmod +x gradlew
